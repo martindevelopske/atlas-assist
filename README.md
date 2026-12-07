@@ -306,4 +306,4 @@ I focused on core correctness, as the brief recommends. The design I'd use:
 
 ## Use of AI tools
 
-I built this project with substantial help from Claude Code (an AI coding assistant), which generated much of the implementation, tests and documentation. I reviewed the code, ran the tests and the application myself, and can walk through every design decision: tenant isolation, the investigation rules, idempotency under concurrency, and notification failure handling.
+I built this project with substantial help from Claude Code (an AI coding assistant), mostly on the ideation stage of this project, then later on it came in handy with the tests and making sure all cases are covered and documentation. I reviewed the code, ran the tests and the application myself, and can walk through every design decision: tenant isolation, the investigation rules, idempotency under concurrency, and notification failure handling.
