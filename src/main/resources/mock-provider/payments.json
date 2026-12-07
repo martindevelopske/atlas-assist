@@ -1,0 +1,9 @@
+[
+  { "tenantId": "tenant-ke", "accountNumber": "ACC-KE-1001", "paymentReference": "PAY-APPLIED-001",  "status": "APPLIED",  "token": "4821-7730-1195" },
+  { "tenantId": "tenant-ke", "accountNumber": "ACC-KE-1001", "paymentReference": "PAY-NOTOKEN-002",  "status": "APPLIED",  "token": null },
+  { "tenantId": "tenant-ke", "accountNumber": "ACC-KE-1001", "paymentReference": "PAY-PENDING-003",  "status": "PENDING",  "token": null },
+  { "tenantId": "tenant-ke", "accountNumber": "ACC-KE-1001", "paymentReference": "PAY-REVERSED-004", "status": "REVERSED", "token": null },
+  { "tenantId": "tenant-ke", "accountNumber": "ACC-KE-1002", "paymentReference": "PAY-APPLIED-005",  "status": "APPLIED",  "token": "9034-1187-5520" },
+  { "tenantId": "tenant-ug", "accountNumber": "ACC-UG-2001", "paymentReference": "PAY-APPLIED-101",  "status": "APPLIED",  "token": "7712-4409-3381" },
+  { "tenantId": "tenant-ug", "accountNumber": "ACC-UG-2001", "paymentReference": "PAY-REVERSED-102", "status": "REVERSED", "token": null }
+]
