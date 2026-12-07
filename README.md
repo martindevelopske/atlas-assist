@@ -140,6 +140,60 @@ curl -H "$TOKEN" -H "Content-Type: application/json" \
 
 ---
 
+## Screenshots
+
+Captured from the running service (Swagger UI at `/swagger-ui.html`), in case you'd rather not start it. All requests use the Kenya agent token unless noted.
+
+**API overview**
+
+![Swagger UI overview](docs/images/01-swagger-overview.png)
+
+**Account lookup.** The phone number is masked in the response.
+
+![Account lookup](docs/images/02-account-lookup.png)
+
+### Investigation outcomes
+
+**Applied, token available:** the existing token is returned and no case is allowed.
+
+![Investigation: token available](docs/images/03-investigation-token-available.png)
+
+**Provider unavailable:** the client is told to retry; the payment is never reported as missing.
+
+![Investigation: provider unavailable](docs/images/04-investigation-provider-unavailable.png)
+
+**Applied, token missing:** a payment review case is allowed.
+
+![Investigation: review case allowed](docs/images/05-investigation-review-case.png)
+
+### Support cases and idempotency
+
+**Create a case:** `201 Created`, and the customer notification is sent.
+
+![Support case created](docs/images/06-support-case-created.png)
+
+**Retry with the same `Idempotency-Key` and body:** `200` with the same case and `Idempotent-Replayed: true`.
+
+![Support case replayed](docs/images/07-support-case-replayed.png)
+
+**Same key, different body:** `409 Conflict`.
+
+![Support case conflict](docs/images/08-support-case-conflict.png)
+
+**List cases** (paginated, newest first, only the caller's tenant):
+
+![Support case list](docs/images/09-support-case-list.png)
+
+### Tenant isolation
+
+**The Uganda agent asks for the Kenya case above:** `404 Not Found`, so another tenant's data isn't even confirmed to exist.
+
+![Tenant isolation](docs/images/10-tenant-isolation.png)
+
+### Tests
+
+![All 51 tests passing](docs/images/11-tests-passing.png)
+
 ## Project structure
 
 Standard layered Spring Boot layout under `src/main/java/com/atlas/assist`:
