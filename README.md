@@ -215,6 +215,8 @@ config/          OpenAPI, clock, scheduling and security properties
 util/            masking and request hashing
 ```
 
+The optional voice bonus lives in `voice/`: `asterisk/` holds the Asterisk image and config, and `bridge/` the Java voice bridge (see the Bonus section).
+
 Tests mirror this layout: unit tests in `service/`, `security/` and `util/`, and Testcontainers-based integration tests in `integration/`. Database migrations are in `src/main/resources/db/migration`.
 
 ## How it works
@@ -293,17 +295,90 @@ Integration tests run the whole application against a real PostgreSQL (Testconta
 - **Investigations are not idempotent.** Each call records a new investigation, which keeps an audit trail of what the agent saw and when.
 - **The account snapshot on a case** (account number and payment reference) is copied on purpose, so a case always shows what was investigated.
 
-## Bonus: AI voice investigation (not implemented)
+## Bonus: AI voice payment investigation
 
-I focused on core correctness, as the brief recommends. The design I'd use:
-- Asterisk routes a local extension to a small voice service (through AudioSocket or a SIP media bridge), and Zoiper dials the extension.
-- The voice service streams audio to a speech provider (speech-to-text, an LLM for the conversation, text-to-speech). Credentials come from environment variables.
-- **The call is bound to a tenant configured on the server**, with its own service token. Spoken details are inputs, never authentication.
-- The assistant collects the account number and payment reference, confirms them back to the caller, and calls the existing `POST /api/payment-investigations`. It explains only the outcome and message the API returned, and never invents a result.
-- **Unclear speech:** it asks again, spells back what it heard, and transfers to an agent after repeated failures.
-- **Provider outage:** it says the status is unknown and asks the caller to try later.
-- **Case creation:** if the outcome is eligible, it asks for explicit confirmation, then calls `POST /api/support-cases` with an idempotency key derived from the call id, so a repeated "yes" or a retried request never creates two cases.
+A caller dials extension **7000** from Zoiper, talks to an AI voice agent, and can check a payment and open a support case by voice. The agent uses the same API as everyone else, so tenant isolation, validation and idempotency are the API's own rules.
+
+```
+Zoiper ──SIP/RTP──▶ Asterisk (ext 7000) ──AudioSocket, 8 kHz PCM──▶ voice-bridge ──WebSocket──▶ Gemini Live
+                                                                          │          (speech in/out, tool calls)
+                                                                          └──HTTP, server-side tenant token──▶ Atlas Assist API
+```
+
+- `voice/asterisk/`: Asterisk 20 in Docker. Config is in `config/`: SIP account, dialplan, RTP ports.
+- `voice/bridge/`: a small Java 21 service. It receives call audio from Asterisk, streams it to the Gemini Live API, plays the model's speech back, and runs the model's tool calls against the Atlas API.
+
+### Run it
+
+1. Copy `.env.example` to `.env` and fill in:
+   - `GEMINI_API_KEY`: a free key from https://aistudio.google.com/apikey.
+   - `SIP_PASSWORD`: any password; you'll enter it in Zoiper.
+   - `VOICE_HOST_IP`: this machine's LAN IP. Only needed when Zoiper runs on a phone.
+2. Start everything, including the core service:
+   ```bash
+   docker compose --profile voice up --build
+   ```
+   Plain `docker compose up` still starts only the core service.
+3. In Zoiper, add a SIP account:
+   - **username** `zoiper`
+   - **password** your `SIP_PASSWORD`
+   - **domain** your `VOICE_HOST_IP` (or `127.0.0.1` if Zoiper runs on the same Linux machine)
+   - **transport** UDP, port 5060
+
+   A phone must be on the same network as the machine.
+4. Dial **600** first. It echoes your voice back and proves the audio path works. Then dial **7000** for the agent.
+5. Try these values from the sample data (tenant `tenant-ke`):
+
+   | Account | Reference | What happens |
+   |---|---|---|
+   | ACC-KE-1001 | PAY-APPLIED-001 | Applied: the agent reads out the token |
+   | ACC-KE-1001 | PAY-NOTOKEN-002 | Token missing: the agent offers a review case |
+   | ACC-KE-1001 | PAY-PENDING-003 | Pending: the agent advises waiting, no case |
+   | ACC-KE-1001 | PAY-REVERSED-004 | Reversed: a review case is offered, no token |
+   | ACC-KE-1001 | PAY-MISSING-999 | Not found: a missing-payment case is offered |
+   | ACC-KE-1001 | PAY-DOWN-001 | Provider unavailable: try again later, never "missing" |
+
+**No phone?** `./voice/test-call.sh` places a scripted call through Asterisk. A recorded caller gives ACC-KE-1001 / PAY-NOTOKEN-002 and accepts a case. The script saves the call recording to `./test-call.wav` and prints the bridge's log. Start the stack with `VOICE_LOG_LEVEL=DEBUG` to include the transcript.
+
+### How it meets the brief
+
+| Requirement | How |
+|---|---|
+| Ask for the account number and payment reference | The agent asks for each, reads it back character by character, and waits for a "yes" |
+| Call the existing backend and explain the result | The `investigate_payment` tool calls `POST /api/payment-investigations`. The agent explains only the `message`, `outcome` and `token` fields the API returned |
+| Offer an eligible case, with confirmation | `create_support_case` is refused **in code** unless the last investigation was eligible **and** the caller's latest reply was a yes |
+| Same tenant isolation, validation and idempotency | The bridge is a plain API client. The tenant token comes from `VOICE_TENANT_TOKEN` on the server (default: the `tenant-ke` demo token), so spoken details never authenticate anyone. Inputs are checked against the API's own patterns before any call. Each case uses `Idempotency-Key: voice-<investigationId>`, so a repeated "yes" or a retried request returns the same case |
+| Unclear speech | The agent spells back what it heard. Spoken input is cleaned up ("acc dash ke dash one zero zero one" becomes `ACC-KE-1001`). The bridge also refuses values that don't appear in the transcript of what the caller said. After 3 failed attempts the agent ends the call politely |
+| Provider failures, without inventing results | `PROVIDER_UNAVAILABLE` from the API: "try again later". Atlas API unreachable: the tool returns `SERVICE_UNAVAILABLE`, and no case is possible. AI service unreachable or dropped: the caller hears a recorded fallback message and the call hangs up |
+| Credentials in environment variables | `GEMINI_API_KEY`, `SIP_PASSWORD` and `VOICE_TENANT_TOKEN` come only from the environment (`.env` is git-ignored) |
+
+### Tests
+
+- **Unit and component tests:** 40 tests in `voice/bridge` (`cd voice/bridge && mvn test`). They cover:
+  - the AudioSocket protocol;
+  - audio conversion;
+  - spoken-input cleanup;
+  - every tool rule: no invented values, eligibility, confirmation, idempotency key, outage handling;
+  - whole calls over a real socket with a fake model: greeting, audio both ways, barge-in, hang-up, and the fallback message when the model is unreachable or drops mid-call.
+- **End to end:** scripted calls through the real Asterisk, bridge, Gemini and Atlas API, in three scenarios:
+  - normal flow, ending with a case opened under `tenant-ke`, which `tenant-ug` cannot see;
+  - the Atlas API stopped;
+  - an invalid AI key.
+
+  Testing caught two real issues, now fixed:
+  - **Asterisk dropping calls.** Asterisk 20 expects each AudioSocket frame in one write.
+  - **The model investigating too early.** It once called `investigate_payment` before the caller had given a reference. That prompted the "only values the caller said" rule.
+
+### Limitations
+
+- Tested on Linux only, not on macOS or Windows. With Docker Desktop, SIP and RTP go through published UDP ports (5060 and 10000–10049). If calls connect without audio, set `VOICE_HOST_IP` and check the firewall.
+- The confirmation check looks for English yes/no words in the transcript. That's deliberately strict: an unclear answer means the agent asks again.
+- The "caller said it" check depends on transcription quality, so a misheard value makes the agent ask again.
+- Free-tier Gemini keys are rate-limited, and calls are capped at 5 minutes (`VOICE_MAX_CALL_DURATION`).
+- Production would need more: SIP over TLS with SRTP, a per-line tenant mapping instead of one tenant per deployment, and transferring to a human agent after repeated failures.
 
 ## Use of AI tools
 
 I built this project with substantial help from Claude Code (an AI coding assistant), mostly on the ideation stage of this project, then later on it came in handy with the tests and making sure all cases are covered and documentation. I reviewed the code, ran the tests and the application myself, and can walk through every design decision: tenant isolation, the investigation rules, idempotency under concurrency, and notification failure handling.
+
+Claude Code also wrote most of the voice bonus (`voice/`), including its tests, and verified it with scripted calls through the real Asterisk, Gemini and Atlas stack.
